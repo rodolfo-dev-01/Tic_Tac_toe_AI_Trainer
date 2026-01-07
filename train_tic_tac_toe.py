@@ -66,7 +66,7 @@ class DQNAgent:
         """Build the neural network model."""
         model = keras.Sequential([
             layers.Input(shape=(self.state_size,)),
-            layers.Dense(128, activation='relu'),
+            layers.Dense(256, activation='relu'),  # Increased from 128
             layers.Dense(128, activation='relu'),
             layers.Dense(64, activation='relu'),
             layers.Dense(self.action_size, activation='linear')
@@ -236,6 +236,11 @@ class SelfPlayTrainer:
         steps = 0
         player_rewards = {Player.X: 0, Player.O: 0}
         
+        # Track last agent move for final reward update
+        last_agent_state = None
+        last_agent_action = None
+        last_agent_next_state = None
+        
         # Flip a coin to decide which player uses the agent (for fairness)
         agent_player = Player.X if random.random() < 0.5 else Player.O
         opponent_player = Player.O if agent_player == Player.X else Player.X
@@ -272,7 +277,13 @@ class SelfPlayTrainer:
                 agent_reward = reward if agent_moved else -reward
 
                 if agent_moved:
+                    # Track last agent move for final reward update
+                    last_agent_state = state.copy()
+                    last_agent_action = action
+                    last_agent_next_state = next_state.copy()
+                    
                     # Remember the experience from the agent's perspective
+                    # Use step reward for now, will update with final reward if game ends
                     self.agent.remember(state, action, agent_reward, next_state, done)
 
                     # Train the agent
@@ -287,13 +298,27 @@ class SelfPlayTrainer:
                 
                 total_reward = player_rewards[agent_player]
         
-        # Final reward adjustment
+        # Final reward adjustment - add final outcome reward to last agent move
         if self.game.winner == agent_player:
             final_reward = self.game.reward_win
         elif self.game.winner == opponent_player:
             final_reward = self.game.reward_lose
         else:
             final_reward = self.game.reward_draw
+        
+        # Update the last agent move with final reward if we have it
+        if last_agent_state is not None:
+            # Add final reward experience (this gives stronger signal for win/loss/draw)
+            final_agent_reward = final_reward
+            self.agent.remember(
+                last_agent_state, 
+                last_agent_action, 
+                final_agent_reward, 
+                last_agent_next_state, 
+                True
+            )
+            # Train once more with the final reward
+            self.agent.replay()
         
         return {
             'reward': total_reward,
@@ -384,40 +409,40 @@ class SelfPlayTrainer:
 
 
 def main():
-    """Main training function with default configuration."""
-    # Game configuration
+    """Main training function with improved configuration."""
+    # Game configuration - Adjusted rewards to favor winning over drawing
     game = TicTacToeGame(
         board_size=3,
         win_length=3,
-        reward_win=1.0,
-        reward_draw=0.0,
+        reward_win=2.0,        # Increased from 1.0 to encourage winning
+        reward_draw=-0.1,       # Slight penalty for draws (was 0.0)
         reward_lose=-1.0,
         reward_invalid=-0.1,
         reward_step=0.0
     )
     
-    # Agent configuration
+    # Agent configuration - Improved exploration settings
     agent = DQNAgent(
         board_size=3,
         learning_rate=0.001,
         gamma=0.95,
         epsilon=1.0,
-        epsilon_min=0.01,
-        epsilon_decay=0.995,
-        memory_size=10000,
+        epsilon_min=0.05,       # Increased from 0.01 to maintain exploration
+        epsilon_decay=0.9995,  # Slower decay (was 0.995) to explore longer
+        memory_size=20000,      # Increased from 10000 for more diverse experiences
         batch_size=64,
         use_target_network=True,
         target_update_freq=10
     )
     
-    # Trainer configuration
+    # Trainer configuration - More episodes for better learning
     trainer = SelfPlayTrainer(
         agent=agent,
         game=game,
-        episodes=10000,
+        episodes=20000,         # Increased from 10000 for better convergence
         save_freq=1000,
         eval_freq=100,
-        eval_games=10,
+        eval_games=20,          # Increased from 10 for more reliable evaluation
         save_dir="models"
     )
     
